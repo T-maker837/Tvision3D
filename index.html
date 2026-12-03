@@ -1,0 +1,1253 @@
+<!DOCTYPE html>
+<html lang="fr" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visionneur 3D — GLB / GLTF Studio</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Police Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Import Map pour Three.js et ses extensions ESM -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* Personnalisation des barres de défilement */
+        ::-webkit-scrollbar {
+            width: 5px;
+            height: 5px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(15, 23, 42, 0.4);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.3);
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(148, 163, 184, 0.5);
+        }
+
+        /* Personnalisation des curseurs (range inputs) */
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+            cursor: pointer;
+        }
+        input[type="range"]::-webkit-slider-runnable-track {
+            background: rgba(255, 255, 255, 0.12);
+            height: 5px;
+            border-radius: 999px;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            margin-top: -5px;
+            background-color: #38bdf8;
+            height: 15px;
+            width: 15px;
+            border-radius: 50%;
+            box-shadow: 0 0 10px rgba(56, 189, 248, 0.5);
+            transition: transform 0.15s ease, background-color 0.15s ease;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.15);
+            background-color: #7dd3fc;
+        }
+
+        /* Effet Glassmorphism */
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.78);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        /* Animation de pulsation pour le glisser-déposer */
+        @keyframes pulse-border {
+            0%, 100% { border-color: rgba(56, 189, 248, 0.8); }
+            50% { border-color: rgba(56, 189, 248, 0.3); }
+        }
+        .drop-active {
+            animation: pulse-border 1.5s infinite;
+        }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 h-screen w-screen relative">
+
+    <!-- Conteneur Canvas 3D plein écran -->
+    <div id="canvas-container" class="absolute inset-0 w-full h-full z-0"></div>
+
+    <!-- Superposition Glisser-Déposer (Drag & Drop Overlay) -->
+    <div id="drop-overlay" class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md hidden flex-col items-center justify-center p-6 transition-opacity duration-200">
+        <div class="w-full max-w-lg border-2 border-dashed border-sky-400 rounded-3xl p-12 flex flex-col items-center text-center bg-slate-900/60 drop-active shadow-2xl">
+            <div class="w-20 h-20 rounded-2xl bg-sky-500/10 border border-sky-400/30 flex items-center justify-center mb-6 text-sky-400">
+                <i data-lucide="upload-cloud" class="w-10 h-10"></i>
+            </div>
+            <h2 class="text-2xl font-bold text-white mb-2">Déposez vos fichiers 3D ici</h2>
+            <p class="text-slate-400 text-sm max-w-sm">
+                Prend en charge les fichiers <span class="text-sky-400 font-semibold">.glb</span>, <span class="text-sky-400 font-semibold">.gltf</span> ainsi que leurs textures et fichiers <span class="text-sky-400 font-semibold">.bin</span> associés, ou un dossier complet.
+            </p>
+        </div>
+    </div>
+
+    <!-- Indicateur de chargement -->
+    <div id="loader-overlay" class="fixed inset-0 z-40 bg-slate-950/70 backdrop-blur-sm hidden flex-col items-center justify-center">
+        <div class="glass-panel rounded-2xl p-6 flex flex-col items-center shadow-2xl border border-slate-700/50">
+            <div class="w-12 h-12 border-4 border-sky-500/20 border-t-sky-400 rounded-full animate-spin mb-4"></div>
+            <p id="loader-text" class="text-sm font-medium text-slate-200">Chargement du modèle 3D...</p>
+        </div>
+    </div>
+
+    <!-- Boîte de notification / erreur personnalisée (remplace alert()) -->
+    <div id="toast-container" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 pointer-events-none w-full max-w-md px-4"></div>
+
+    <!-- Barre supérieure flottante -->
+    <header class="fixed top-4 left-4 right-4 z-20 flex flex-wrap items-center justify-between gap-3 pointer-events-none">
+        <!-- Logo & Nom du fichier -->
+        <div class="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-3 shadow-xl pointer-events-auto">
+            <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-400 to-indigo-600 flex items-center justify-center shadow-lg shadow-sky-500/20">
+                <i data-lucide="box" class="w-5 h-5 text-white"></i>
+            </div>
+            <div>
+                <div class="flex items-center gap-2">
+                    <h1 class="text-sm font-bold tracking-tight text-white">Studio 3D</h1>
+                    <span class="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-400 border border-sky-400/20">GLB / GLTF</span>
+                </div>
+                <p id="model-name" class="text-xs text-slate-400 truncate max-w-[180px] sm:max-w-[260px]">Modèle de démonstration</p>
+            </div>
+        </div>
+
+        <!-- Actions rapides : Importer & Caméra -->
+        <div class="flex items-center gap-2 pointer-events-auto">
+            <!-- Bouton Importer Fichiers -->
+            <label for="file-input" class="glass-panel hover:bg-slate-800/90 active:scale-95 transition-all cursor-pointer rounded-2xl px-4 py-2.5 flex items-center gap-2 text-sm font-medium text-white shadow-xl border border-slate-700/60">
+                <i data-lucide="file-plus-2" class="w-4 h-4 text-sky-400"></i>
+                <span class="hidden sm:inline">Ouvrir fichiers</span>
+                <span class="sm:hidden">Ouvrir</span>
+            </label>
+            <input type="file" id="file-input" class="hidden" multiple accept=".glb,.gltf,.bin,.png,.jpg,.jpeg,.webp,.ktx2">
+
+            <!-- Bouton Importer Dossier (utile pour GLTF + textures) -->
+            <label for="folder-input" title="Importer un dossier complet (GLTF + textures + .bin)" class="glass-panel hover:bg-slate-800/90 active:scale-95 transition-all cursor-pointer rounded-2xl p-2.5 flex items-center justify-center text-slate-200 hover:text-sky-400 shadow-xl border border-slate-700/60">
+                <i data-lucide="folder-open" class="w-4 h-4"></i>
+            </label>
+            <input type="file" id="folder-input" class="hidden" webkitdirectory directory multiple>
+
+            <!-- Bouton Recentrer la vue -->
+            <button id="btn-reset-camera" title="Recentrer la caméra (R)" class="glass-panel hover:bg-slate-800/90 active:scale-95 transition-all rounded-2xl p-2.5 flex items-center justify-center text-slate-200 hover:text-sky-400 shadow-xl border border-slate-700/60">
+                <i data-lucide="focus" class="w-4 h-4"></i>
+            </button>
+
+            <!-- Bouton Afficher/Masquer le panneau latéral -->
+            <button id="btn-toggle-panel" title="Afficher/Masquer les contrôles" class="glass-panel hover:bg-slate-800/90 active:scale-95 transition-all rounded-2xl p-2.5 flex items-center justify-center text-slate-200 hover:text-sky-400 shadow-xl border border-slate-700/60">
+                <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Panneau de contrôle latéral flottant -->
+    <aside id="control-panel" class="fixed top-20 right-4 bottom-4 w-80 max-w-[calc(100vw-2rem)] z-20 glass-panel rounded-3xl shadow-2xl flex flex-col overflow-hidden transition-transform duration-300 ease-out">
+        <!-- En-tête du panneau -->
+        <div class="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+                <i data-lucide="settings-2" class="w-4 h-4 text-sky-400"></i>
+                <h2 class="text-sm font-semibold text-white">Inspecteur & Rendu</h2>
+            </div>
+            <button id="btn-close-panel" class="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors sm:hidden">
+                <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+        </div>
+
+        <!-- Contenu défilant du panneau -->
+        <div class="flex-1 overflow-y-auto p-5 space-y-6">
+
+            <!-- Section 1 : Statistiques du modèle -->
+            <section class="space-y-2.5">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 text-sky-400"></i>
+                    Statistiques du modèle
+                </h3>
+                <div class="grid grid-cols-3 gap-2">
+                    <div class="bg-slate-900/80 border border-slate-800/90 rounded-2xl p-2.5 text-center">
+                        <div id="stat-vertices" class="text-sm font-bold text-white">0</div>
+                        <div class="text-[10px] text-slate-400 mt-0.5">Sommets</div>
+                    </div>
+                    <div class="bg-slate-900/80 border border-slate-800/90 rounded-2xl p-2.5 text-center">
+                        <div id="stat-triangles" class="text-sm font-bold text-sky-400">0</div>
+                        <div class="text-[10px] text-slate-400 mt-0.5">Triangles</div>
+                    </div>
+                    <div class="bg-slate-900/80 border border-slate-800/90 rounded-2xl p-2.5 text-center">
+                        <div id="stat-meshes" class="text-sm font-bold text-indigo-400">0</div>
+                        <div class="text-[10px] text-slate-400 mt-0.5">Maillages</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Section 2 : Animations intégrées -->
+            <section id="animation-section" class="space-y-3 pt-2 border-t border-slate-800/70">
+                <div class="flex items-center justify-between">
+                    <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <i data-lucide="film" class="w-3.5 h-3.5 text-sky-400"></i>
+                        Animations
+                    </h3>
+                    <span id="anim-count-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 piste</span>
+                </div>
+
+                <div id="anim-controls-wrapper" class="space-y-3 opacity-50 pointer-events-none transition-opacity">
+                    <!-- Sélecteur de piste -->
+                    <div>
+                        <select id="anim-select" class="w-full bg-slate-900/90 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-sky-400">
+                            <option value="-1">Aucune animation disponible</option>
+                        </select>
+                    </div>
+
+                    <!-- Boutons Lecture / Pause & Vitesse -->
+                    <div class="flex items-center gap-2">
+                        <button id="btn-play-pause" class="flex-1 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition-colors">
+                            <i id="icon-play-pause" data-lucide="pause" class="w-3.5 h-3.5"></i>
+                            <span id="text-play-pause">Pause</span>
+                        </button>
+                        <button id="btn-stop-anim" title="Réinitialiser l'animation" class="bg-slate-800 hover:bg-slate-700 text-slate-200 p-2 rounded-xl transition-colors">
+                            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+                        </button>
+                    </div>
+
+                    <!-- Vitesse de lecture -->
+                    <div class="space-y-1">
+                        <div class="flex justify-between text-xs">
+                            <span class="text-slate-400">Vitesse</span>
+                            <span id="val-anim-speed" class="text-slate-200 font-medium">1.0x</span>
+                        </div>
+                        <input type="range" id="slider-anim-speed" min="0" max="2" step="0.1" value="1" class="w-full">
+                    </div>
+                </div>
+            </section>
+
+            <!-- Section 3 : Affichage & Géométrie -->
+            <section class="space-y-3 pt-2 border-t border-slate-800/70">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <i data-lucide="eye" class="w-3.5 h-3.5 text-sky-400"></i>
+                    Affichage & Scène
+                </h3>
+
+                <!-- Interrupteur Fil de fer (Wireframe) -->
+                <label class="flex items-center justify-between cursor-pointer py-1">
+                    <span class="text-xs text-slate-200 flex items-center gap-2">
+                        <i data-lucide="grid-3x3" class="w-4 h-4 text-slate-400"></i>
+                        Mode fil de fer (Wireframe)
+                    </span>
+                    <div class="relative inline-flex items-center">
+                        <input type="checkbox" id="toggle-wireframe" class="sr-only peer">
+                        <div class="w-9 h-5 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-300 after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500 peer-checked:after:bg-white"></div>
+                    </div>
+                </label>
+
+                <!-- Interrupteur Rotation automatique -->
+                <label class="flex items-center justify-between cursor-pointer py-1">
+                    <span class="text-xs text-slate-200 flex items-center gap-2">
+                        <i data-lucide="refresh-cw" class="w-4 h-4 text-slate-400"></i>
+                        Rotation automatique
+                    </span>
+                    <div class="relative inline-flex items-center">
+                        <input type="checkbox" id="toggle-autorotate" class="sr-only peer" checked>
+                        <div class="w-9 h-5 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-300 after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500 peer-checked:after:bg-white"></div>
+                    </div>
+                </label>
+
+                <!-- Interrupteur Grille au sol -->
+                <label class="flex items-center justify-between cursor-pointer py-1">
+                    <span class="text-xs text-slate-200 flex items-center gap-2">
+                        <i data-lucide="layout-grid" class="w-4 h-4 text-slate-400"></i>
+                        Grille au sol
+                    </span>
+                    <div class="relative inline-flex items-center">
+                        <input type="checkbox" id="toggle-grid" class="sr-only peer" checked>
+                        <div class="w-9 h-5 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-300 after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500 peer-checked:after:bg-white"></div>
+                    </div>
+                </label>
+
+                <!-- Couleur de fond -->
+                <div class="pt-1 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs text-slate-300">Arrière-plan</span>
+                        <div class="flex items-center gap-1.5">
+                            <button data-bg="#090d16" class="bg-preset w-5 h-5 rounded-full border-2 border-sky-400 bg-[#090d16] transition-transform hover:scale-110" title="Nuit profonde"></button>
+                            <button data-bg="#1e293b" class="bg-preset w-5 h-5 rounded-full border border-slate-600 bg-[#1e293b] transition-transform hover:scale-110" title="Ardoise"></button>
+                            <button data-bg="#3f3f46" class="bg-preset w-5 h-5 rounded-full border border-slate-600 bg-[#3f3f46] transition-transform hover:scale-110" title="Studio Neutre"></button>
+                            <button data-bg="#e2e8f0" class="bg-preset w-5 h-5 rounded-full border border-slate-400 bg-[#e2e8f0] transition-transform hover:scale-110" title="Studio Clair"></button>
+                            <label class="relative w-5 h-5 rounded-full overflow-hidden border border-slate-500 cursor-pointer hover:scale-110 transition-transform" title="Couleur personnalisée">
+                                <input type="color" id="bg-color-picker" value="#090d16" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer">
+                                <span class="w-full h-full block bg-gradient-to-tr from-pink-500 via-amber-400 to-sky-400"></span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Section 4 : Éclairage & Exposition -->
+            <section class="space-y-3.5 pt-2 border-t border-slate-800/70">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <i data-lucide="sun" class="w-3.5 h-3.5 text-sky-400"></i>
+                    Éclairage & Caméra
+                </h3>
+
+                <!-- Exposition ToneMapping -->
+                <div class="space-y-1">
+                    <div class="flex justify-between text-xs">
+                        <span class="text-slate-300">Exposition</span>
+                        <span id="val-exposure" class="text-sky-400 font-medium">1.00</span>
+                    </div>
+                    <input type="range" id="slider-exposure" min="0.1" max="2.5" step="0.05" value="1.0" class="w-full">
+                </div>
+
+                <!-- Intensité lumière directe -->
+                <div class="space-y-1">
+                    <div class="flex justify-between text-xs">
+                        <span class="text-slate-300">Lumière principale</span>
+                        <span id="val-light" class="text-sky-400 font-medium">1.50</span>
+                    </div>
+                    <input type="range" id="slider-light" min="0" max="5" step="0.1" value="1.5" class="w-full">
+                </div>
+
+                <!-- Intensité environnement HDRI -->
+                <div class="space-y-1">
+                    <div class="flex justify-between text-xs">
+                        <span class="text-slate-300">Réflexions (IBL)</span>
+                        <span id="val-env" class="text-sky-400 font-medium">1.00</span>
+                    </div>
+                    <input type="range" id="slider-env" min="0" max="3" step="0.1" value="1.0" class="w-full">
+                </div>
+
+                <!-- Vitesse de déplacement clavier -->
+                <div class="space-y-1 pt-1">
+                    <div class="flex justify-between text-xs">
+                        <span class="text-slate-300">Vitesse déplacement</span>
+                        <span id="val-move-speed" class="text-sky-400 font-medium">1.0x</span>
+                    </div>
+                    <input type="range" id="slider-move-speed" min="0.1" max="5" step="0.1" value="1.0" class="w-full">
+                </div>
+            </section>
+        </div>
+
+        <!-- Pied de panneau : Aide rapide -->
+        <div class="px-5 py-3 bg-slate-900/70 border-t border-slate-800/80 text-[11px] text-slate-400 space-y-1">
+            <div class="flex items-center justify-between">
+                <span>Clic gauche : Orbite</span>
+                <span>Molette : Zoom</span>
+                <span>Clic droit : Pan</span>
+            </div>
+            <div class="flex items-center justify-between text-slate-300 pt-0.5 border-t border-slate-800/60">
+                <span>Flèches / ZQSD : Bouger</span>
+                <span>E/C : Haut/Bas</span>
+                <span>Maj : Sprint</span>
+            </div>
+        </div>
+    </aside>
+
+    <!-- Bouton mobile pour ouvrir le panneau si fermé -->
+    <div class="fixed bottom-4 left-4 z-10 pointer-events-none hidden sm:block">
+        <div class="glass-panel rounded-xl px-3 py-1.5 text-[11px] text-slate-400 flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            Glissez un <strong class="text-slate-200">.glb/.gltf</strong> • <strong class="text-sky-400">Flèches / ZQSD</strong> pour naviguer • <strong class="text-sky-400">R</strong> recentrer
+        </div>
+    </div>
+
+    <!-- Script principal Three.js -->
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+        import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+        import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+        // Initialisation des icônes Lucide
+        lucide.createIcons();
+
+        /**
+         * État global de l'application
+         */
+        const state = {
+            scene: null,
+            camera: null,
+            renderer: null,
+            controls: null,
+            pmremGenerator: null,
+            envTexture: null,
+            dirLight: null,
+            ambientLight: null,
+            gridHelper: null,
+            currentModel: null,
+            mixer: null,
+            animations: [],
+            activeAction: null,
+            isPlaying: true,
+            animSpeed: 1.0,
+            wireframe: false,
+            clock: new THREE.Clock(),
+            modelRadius: 2,
+            modelCenter: new THREE.Vector3(),
+            moveSpeedMultiplier: 1.0,
+            keysPressed: {}
+        };
+
+        // Références DOM
+        const container = document.getElementById('canvas-container');
+        const dropOverlay = document.getElementById('drop-overlay');
+        const loaderOverlay = document.getElementById('loader-overlay');
+        const loaderText = document.getElementById('loader-text');
+        const modelNameEl = document.getElementById('model-name');
+
+        /**
+         * Système de notification (Toast) remplaçant alert()
+         */
+        function showToast(message, type = 'info') {
+            const toastContainer = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            
+            const colors = {
+                info: 'border-sky-500/40 bg-slate-900/95 text-slate-100',
+                error: 'border-rose-500/50 bg-rose-950/95 text-rose-100',
+                success: 'border-emerald-500/40 bg-slate-900/95 text-emerald-100'
+            };
+            const icons = {
+                info: 'info',
+                error: 'alert-circle',
+                success: 'check-circle-2'
+            };
+
+            toast.className = `pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-2xl border backdrop-blur-md shadow-2xl text-xs font-medium transition-all duration-300 translate-y-2 opacity-0 ${colors[type] || colors.info}`;
+            toast.innerHTML = `
+                <i data-lucide="${icons[type] || 'info'}" class="w-4 h-4 shrink-0"></i>
+                <span class="flex-1">${message}</span>
+            `;
+
+            toastContainer.appendChild(toast);
+            lucide.createIcons({ root: toast });
+
+            requestAnimationFrame(() => {
+                toast.classList.remove('translate-y-2', 'opacity-0');
+            });
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 4500);
+        }
+
+        /**
+         * Initialisation de la scène Three.js, du rendu et de l'environnement
+         */
+        function initScene() {
+            // 1. Scène
+            state.scene = new THREE.Scene();
+            state.scene.background = new THREE.Color('#090d16');
+
+            // 2. Caméra
+            state.camera = new THREE.PerspectiveCamera(
+                45,
+                window.innerWidth / window.innerHeight,
+                0.01,
+                1000
+            );
+            state.camera.position.set(3.5, 2.5, 4.5);
+
+            // 3. Renderer WebGL
+            state.renderer = new THREE.WebGLRenderer({
+                antialias: true,
+                powerPreference: 'high-performance'
+            });
+            state.renderer.setSize(window.innerWidth, window.innerHeight);
+            state.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            state.renderer.toneMappingExposure = 1.0;
+            state.renderer.shadowMap.enabled = true;
+            state.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            container.appendChild(state.renderer.domElement);
+
+            // 4. Environnement PBR réaliste via RoomEnvironment & PMREMGenerator
+            state.pmremGenerator = new THREE.PMREMGenerator(state.renderer);
+            state.pmremGenerator.compileEquirectangularShader();
+            const roomEnv = new RoomEnvironment();
+            state.envTexture = state.pmremGenerator.fromScene(roomEnv, 0.04).texture;
+            state.scene.environment = state.envTexture;
+            state.scene.environmentIntensity = 1.0;
+            roomEnv.dispose();
+
+            // 5. Éclairages additionnels
+            state.ambientLight = new THREE.AmbientLight(0xffffff, 0.3);
+            state.scene.add(state.ambientLight);
+
+            state.dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+            state.dirLight.position.set(5, 10, 7.5);
+            state.dirLight.castShadow = true;
+            state.dirLight.shadow.mapSize.width = 2048;
+            state.dirLight.shadow.mapSize.height = 2048;
+            state.dirLight.shadow.bias = -0.0005;
+            state.scene.add(state.dirLight);
+
+            // 6. Grille au sol
+            state.gridHelper = new THREE.GridHelper(20, 40, 0x38bdf8, 0x1e293b);
+            state.gridHelper.material.opacity = 0.35;
+            state.gridHelper.material.transparent = true;
+            state.scene.add(state.gridHelper);
+
+            // 7. Contrôles OrbitControls
+            state.controls = new OrbitControls(state.camera, state.renderer.domElement);
+            state.controls.enableDamping = true;
+            state.controls.dampingFactor = 0.06;
+            state.controls.autoRotate = true;
+            state.controls.autoRotateSpeed = 1.2;
+            state.controls.minDistance = 0.05;
+            state.controls.maxDistance = 500;
+
+            // Désactiver la rotation auto dès que l'utilisateur interagit manuellement
+            state.controls.addEventListener('start', () => {
+                // Optionnel : on laisse le toggle contrôler l'état, mais l'utilisateur garde la main
+            });
+
+            // Gestion du redimensionnement
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        /**
+         * Création d'un modèle 3D de démonstration stylisé et animé au démarrage
+         */
+        function loadDefaultDemoModel() {
+            clearCurrentModel();
+
+            const demoGroup = new THREE.Group();
+            demoGroup.name = 'Artefact_Demonstrateur';
+
+            // Matériaux PBR
+            const coreMaterial = new THREE.MeshPhysicalMaterial({
+                color: 0x0ea5e9,
+                metalness: 0.2,
+                roughness: 0.15,
+                transmission: 0.65,
+                thickness: 1.2,
+                ior: 1.5,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.1
+            });
+
+            const metalMaterial = new THREE.MeshStandardMaterial({
+                color: 0xe2e8f0,
+                metalness: 0.88,
+                roughness: 0.22
+            });
+
+            const accentMaterial = new THREE.MeshStandardMaterial({
+                color: 0x6366f1,
+                emissive: 0x38bdf8,
+                emissiveIntensity: 0.6,
+                metalness: 0.5,
+                roughness: 0.3
+            });
+
+            // Noyau central (Icosaèdre)
+            const coreGeo = new THREE.IcosahedronGeometry(0.75, 1);
+            const coreMesh = new THREE.Mesh(coreGeo, coreMaterial);
+            coreMesh.name = 'Noyau_Cristallin';
+            coreMesh.castShadow = true;
+            coreMesh.receiveShadow = true;
+            demoGroup.add(coreMesh);
+
+            // Anneau orbital 1
+            const ring1Geo = new THREE.TorusGeometry(1.25, 0.045, 24, 96);
+            const ring1Mesh = new THREE.Mesh(ring1Geo, metalMaterial);
+            ring1Mesh.name = 'Anneau_Externe';
+            ring1Mesh.rotation.x = Math.PI / 3;
+            ring1Mesh.castShadow = true;
+            demoGroup.add(ring1Mesh);
+
+            // Anneau orbital 2
+            const ring2Geo = new THREE.TorusGeometry(1.02, 0.035, 20, 80);
+            const ring2Mesh = new THREE.Mesh(ring2Geo, accentMaterial);
+            ring2Mesh.name = 'Anneau_Interne';
+            ring2Mesh.rotation.y = Math.PI / 4;
+            demoGroup.add(ring2Mesh);
+
+            // Satellites géométriques
+            const satGeo = new THREE.OctahedronGeometry(0.14, 0);
+            for (let i = 0; i < 4; i++) {
+                const angle = (i / 4) * Math.PI * 2;
+                const sat = new THREE.Mesh(satGeo, metalMaterial);
+                sat.position.set(Math.cos(angle) * 1.25, 0, Math.sin(angle) * 1.25);
+                sat.name = `Satellite_${i + 1}`;
+                ring1Mesh.add(sat);
+            }
+
+            // Création d'une animation procédurale (KeyframeTrack) pour tester le lecteur d'animations
+            const times = [0, 2, 4];
+            const rotValues = [0, Math.PI, Math.PI * 2];
+            const yTrack = new THREE.NumberKeyframeTrack('.rotation[y]', times, rotValues);
+            const xTrack = new THREE.NumberKeyframeTrack('.rotation[x]', [0, 2, 4], [0, 0.35, 0]);
+            const clip = new THREE.AnimationClip('Rotation_Harmonique', 4, [yTrack, xTrack]);
+
+            setupLoadedModel(demoGroup, [clip], 'Artefact Géométrique (Démo)');
+        }
+
+        /**
+         * Nettoyage mémoire complet du modèle précédent
+         */
+        function clearCurrentModel() {
+            if (state.mixer) {
+                state.mixer.stopAllAction();
+                state.mixer = null;
+            }
+            state.animations = [];
+            state.activeAction = null;
+
+            if (state.currentModel) {
+                state.scene.remove(state.currentModel);
+                state.currentModel.traverse((child) => {
+                    if (child.isMesh) {
+                        if (child.geometry) child.geometry.dispose();
+                        if (child.material) {
+                            const materials = Array.isArray(child.material) ? child.material : [child.material];
+                            materials.forEach((mat) => {
+                                // Libérer les textures associées
+                                for (const key in mat) {
+                                    if (mat[key] && mat[key].isTexture) {
+                                        mat[key].dispose();
+                                    }
+                                }
+                                mat.dispose();
+                            });
+                        }
+                    }
+                });
+                state.currentModel = null;
+            }
+        }
+
+        /**
+         * Configuration, centrage automatique, statistiques et animations d'un modèle chargé
+         */
+        function setupLoadedModel(object, animations, displayName) {
+            state.currentModel = object;
+            modelNameEl.textContent = displayName;
+
+            // Calcul de la boîte englobante (Bounding Box)
+            const box = new THREE.Box3().setFromObject(object);
+            const size = box.getSize(new THREE.Vector3());
+            const center = box.getCenter(new THREE.Vector3());
+
+            // Repositionner le modèle pour que sa base repose sur Y = 0 et soit centré en X/Z
+            object.position.x += (object.position.x - center.x);
+            object.position.y += (object.position.y - box.min.y);
+            object.position.z += (object.position.z - center.z);
+
+            // Mise à jour des matrices et recalcul de la boîte englobante
+            object.updateMatrixWorld(true);
+            const updatedBox = new THREE.Box3().setFromObject(object);
+            const updatedSize = updatedBox.getSize(new THREE.Vector3());
+            state.modelCenter = updatedBox.getCenter(new THREE.Vector3());
+            state.modelRadius = Math.max(updatedSize.x, updatedSize.y, updatedSize.z) * 0.5 || 1;
+
+            // Ajuster la grille au sol proportionnellement au modèle
+            const gridScale = Math.max(1, Math.ceil(state.modelRadius * 1.5));
+            state.gridHelper.scale.set(gridScale / 5, 1, gridScale / 5);
+
+            // Appliquer le mode wireframe courant et activer les ombres
+            let vertexCount = 0;
+            let triangleCount = 0;
+            let meshCount = 0;
+
+            object.traverse((node) => {
+                if (node.isMesh) {
+                    meshCount++;
+                    node.castShadow = true;
+                    node.receiveShadow = true;
+
+                    if (node.geometry) {
+                        const posAttr = node.geometry.attributes.position;
+                        if (posAttr) {
+                            vertexCount += posAttr.count;
+                        }
+                        if (node.geometry.index) {
+                            triangleCount += node.geometry.index.count / 3;
+                        } else if (posAttr) {
+                            triangleCount += posAttr.count / 3;
+                        }
+                    }
+
+                    // Appliquer l'état wireframe actuel
+                    const materials = Array.isArray(node.material) ? node.material : [node.material];
+                    materials.forEach((mat) => {
+                        if (mat) mat.wireframe = state.wireframe;
+                    });
+                }
+            });
+
+            // Mise à jour des statistiques dans l'UI
+            document.getElementById('stat-vertices').textContent = formatNumber(Math.round(vertexCount));
+            document.getElementById('stat-triangles').textContent = formatNumber(Math.round(triangleCount));
+            document.getElementById('stat-meshes').textContent = formatNumber(meshCount);
+
+            state.scene.add(object);
+
+            // Gestion des animations intégrées
+            setupAnimations(object, animations);
+
+            // Ajuster la caméra pour cadrer parfaitement le modèle
+            resetCameraView();
+        }
+
+        /**
+         * Formate les grands nombres (ex: 12450 -> 12.5k)
+         */
+        function formatNumber(num) {
+            if (num >= 1000000) return (num / 1000000).toFixed(2) + 'M';
+            if (num >= 10000) return (num / 1000).toFixed(1) + 'k';
+            return num.toLocaleString('fr-FR');
+        }
+
+        /**
+         * Configure l'AnimationMixer et l'interface de sélection des pistes
+         */
+        function setupAnimations(object, animations) {
+            state.animations = animations || [];
+            const animSelect = document.getElementById('anim-select');
+            const animWrapper = document.getElementById('anim-controls-wrapper');
+            const animBadge = document.getElementById('anim-count-badge');
+
+            animSelect.innerHTML = '';
+
+            if (state.animations.length === 0) {
+                animBadge.textContent = '0 piste';
+                animSelect.innerHTML = '<option value="-1">Aucune animation disponible</option>';
+                animWrapper.classList.add('opacity-50', 'pointer-events-none');
+                return;
+            }
+
+            animBadge.textContent = `${state.animations.length} piste${state.animations.length > 1 ? 's' : ''}`;
+            animWrapper.classList.remove('opacity-50', 'pointer-events-none');
+
+            state.animations.forEach((clip, index) => {
+                const option = document.createElement('option');
+                option.value = index;
+                option.textContent = clip.name || `Animation #${index + 1}`;
+                animSelect.appendChild(option);
+            });
+
+            state.mixer = new THREE.AnimationMixer(object);
+            state.isPlaying = true;
+            updatePlayPauseUI();
+            playAnimationClip(0);
+        }
+
+        function playAnimationClip(index) {
+            if (!state.mixer || !state.animations[index]) return;
+
+            if (state.activeAction) {
+                state.activeAction.fadeOut(0.25);
+            }
+
+            const clip = state.animations[index];
+            const action = state.mixer.clipAction(clip);
+            action.reset();
+            action.setEffectiveTimeScale(state.animSpeed);
+            action.setEffectiveWeight(1);
+            action.fadeIn(0.25);
+            action.play();
+            action.paused = !state.isPlaying;
+
+            state.activeAction = action;
+        }
+
+        function updatePlayPauseUI() {
+            const icon = document.getElementById('icon-play-pause');
+            const text = document.getElementById('text-play-pause');
+            if (state.isPlaying) {
+                icon.setAttribute('data-lucide', 'pause');
+                text.textContent = 'Pause';
+            } else {
+                icon.setAttribute('data-lucide', 'play');
+                text.textContent = 'Lecture';
+            }
+            lucide.createIcons({ root: document.getElementById('btn-play-pause') });
+        }
+
+        /**
+         * Recentre la caméra en fonction de la taille et du centre du modèle
+         */
+        function resetCameraView() {
+            const fov = state.camera.fov * (Math.PI / 180);
+            let cameraDistance = Math.abs(state.modelRadius / Math.sin(fov / 2));
+            cameraDistance *= 1.35; // Marge visuelle confortable
+
+            // Direction diagonale esthétique
+            const direction = new THREE.Vector3(0.8, 0.55, 1.0).normalize();
+            state.camera.position.copy(state.modelCenter).addScaledVector(direction, cameraDistance);
+
+            // Ajuster les plans near/far dynamiquement pour éviter le clipping sur petits ou grands modèles
+            state.camera.near = Math.max(0.001, state.modelRadius / 500);
+            state.camera.far = Math.max(1000, state.modelRadius * 100);
+            state.camera.updateProjectionMatrix();
+
+            state.controls.target.copy(state.modelCenter);
+            state.controls.minDistance = state.modelRadius * 0.1;
+            state.controls.maxDistance = state.modelRadius * 25;
+            state.controls.update();
+        }
+
+        /**
+         * Chargement des fichiers déposés ou sélectionnés (.glb, .gltf + ressources externes)
+         */
+        async function handleFiles(fileList) {
+            if (!fileList || fileList.length === 0) return;
+
+            const files = Array.from(fileList);
+            // Trouver le fichier principal .glb ou .gltf
+            const mainFile = files.find(f => {
+                const name = f.name.toLowerCase();
+                return name.endsWith('.glb') || name.endsWith('.gltf');
+            });
+
+            if (!mainFile) {
+                showToast('Aucun fichier .glb ou .gltf détecté dans la sélection.', 'error');
+                return;
+            }
+
+            loaderOverlay.classList.remove('hidden');
+            loaderOverlay.classList.add('flex');
+            loaderText.textContent = `Chargement de ${mainFile.name}...`;
+
+            // Créer une carte d'URLs Blob pour toutes les ressources (textures, .bin, etc.)
+            const fileMap = new Map();
+            const blobUrls = [];
+
+            files.forEach((file) => {
+                const url = URL.createObjectURL(file);
+                blobUrls.push(url);
+                // Indexer par nom de fichier et par chemin relatif si disponible
+                fileMap.set(file.name, url);
+                if (file.webkitRelativePath) {
+                    const cleanPath = file.webkitRelativePath.replace(/^\/+/, '');
+                    fileMap.set(cleanPath, url);
+                }
+            });
+
+            // Gestionnaire de chargement personnalisé pour résoudre les dépendances relatives du .gltf
+            const manager = new THREE.LoadingManager();
+            manager.setURLModifier((url) => {
+                // Si c'est déjà une blob URL ou data URL, on la retourne directement
+                if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+
+                // Nettoyer l'URL demandée (supprimer ./ ou paramètres)
+                const decodedUrl = decodeURIComponent(url.split('?')[0]);
+                const fileName = decodedUrl.split('/').pop();
+
+                if (fileMap.has(decodedUrl)) {
+                    return fileMap.get(decodedUrl);
+                }
+                if (fileMap.has(fileName)) {
+                    return fileMap.get(fileName);
+                }
+                return url;
+            });
+
+            // Configuration du chargeur GLTF + décodeur Draco
+            const dracoLoader = new DRACOLoader(manager);
+            dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
+            dracoLoader.setDecoderConfig({ type: 'js' });
+
+            const gltfLoader = new GLTFLoader(manager);
+            gltfLoader.setDRACOLoader(dracoLoader);
+
+            const mainFileUrl = fileMap.get(mainFile.name);
+
+            gltfLoader.load(
+                mainFileUrl,
+                (gltf) => {
+                    clearCurrentModel();
+                    setupLoadedModel(gltf.scene, gltf.animations, mainFile.name);
+                    
+                    // Libérer les URLs temporaires après chargement
+                    setTimeout(() => {
+                        blobUrls.forEach(u => URL.revokeObjectURL(u));
+                        dracoLoader.dispose();
+                    }, 1000);
+
+                    loaderOverlay.classList.add('hidden');
+                    loaderOverlay.classList.remove('flex');
+                    showToast(`Modèle "${mainFile.name}" chargé avec succès.`, 'success');
+                },
+                (progress) => {
+                    if (progress.total > 0) {
+                        const percent = Math.round((progress.loaded / progress.total) * 100);
+                        loaderText.textContent = `Chargement : ${percent}%`;
+                    }
+                },
+                (error) => {
+                    console.error('Erreur de chargement GLTF/GLB :', error);
+                    blobUrls.forEach(u => URL.revokeObjectURL(u));
+                    dracoLoader.dispose();
+                    loaderOverlay.classList.add('hidden');
+                    loaderOverlay.classList.remove('flex');
+                    showToast('Erreur lors du chargement du modèle 3D. Vérifiez que tous les fichiers (.bin/textures) sont inclus.', 'error');
+                }
+            );
+        }
+
+        /**
+         * Extraction récursive des fichiers lors du glisser-déposer d'un dossier complet
+         */
+        async function getFilesFromDataTransferItems(dataTransferItems) {
+            const files = [];
+
+            async function traverseEntry(entry) {
+                if (entry.isFile) {
+                    return new Promise((resolve) => {
+                        entry.file((file) => {
+                            files.push(file);
+                            resolve();
+                        }, () => resolve());
+                    });
+                } else if (entry.isDirectory) {
+                    const dirReader = entry.createReader();
+                    return new Promise((resolve) => {
+                        const readEntries = () => {
+                            dirReader.readEntries(async (entries) => {
+                                if (entries.length === 0) {
+                                    resolve();
+                                } else {
+                                    for (const subEntry of entries) {
+                                        await traverseEntry(subEntry);
+                                    }
+                                    readEntries();
+                                }
+                            }, () => resolve());
+                        };
+                        readEntries();
+                    });
+                }
+            }
+
+            const entries = [];
+            for (const item of dataTransferItems) {
+                if (item.webkitGetAsEntry) {
+                    const entry = item.webkitGetAsEntry();
+                    if (entry) entries.push(entry);
+                }
+            }
+
+            if (entries.length > 0) {
+                for (const entry of entries) {
+                    await traverseEntry(entry);
+                }
+                return files;
+            }
+            return null;
+        }
+
+        /**
+         * Liaison des événements UI et clavier
+         */
+        function bindEvents() {
+            // Sélection de fichiers / dossiers
+            document.getElementById('file-input').addEventListener('change', (e) => {
+                handleFiles(e.target.files);
+                e.target.value = '';
+            });
+
+            document.getElementById('folder-input').addEventListener('change', (e) => {
+                handleFiles(e.target.files);
+                e.target.value = '';
+            });
+
+            // Glisser-Déposer (Drag & Drop) global
+            let dragCounter = 0;
+
+            window.addEventListener('dragenter', (e) => {
+                e.preventDefault();
+                dragCounter++;
+                dropOverlay.classList.remove('hidden');
+                dropOverlay.classList.add('flex');
+            });
+
+            window.addEventListener('dragleave', (e) => {
+                e.preventDefault();
+                dragCounter--;
+                if (dragCounter <= 0) {
+                    dragCounter = 0;
+                    dropOverlay.classList.add('hidden');
+                    dropOverlay.classList.remove('flex');
+                }
+            });
+
+            window.addEventListener('dragover', (e) => {
+                e.preventDefault();
+            });
+
+            window.addEventListener('drop', async (e) => {
+                e.preventDefault();
+                dragCounter = 0;
+                dropOverlay.classList.add('hidden');
+                dropOverlay.classList.remove('flex');
+
+                if (e.dataTransfer.items) {
+                    const extractedFiles = await getFilesFromDataTransferItems(e.dataTransfer.items);
+                    if (extractedFiles && extractedFiles.length > 0) {
+                        handleFiles(extractedFiles);
+                        return;
+                    }
+                }
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    handleFiles(e.dataTransfer.files);
+                }
+            });
+
+            // Bouton recentrer caméra
+            document.getElementById('btn-reset-camera').addEventListener('click', resetCameraView);
+
+            // Raccourci clavier 'R' pour recentrer et suivi des touches de déplacement
+            window.addEventListener('keydown', (e) => {
+                if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.isContentEditable) return;
+
+                const code = e.code;
+                const key = e.key.toLowerCase();
+
+                // Empêcher le défilement de la page avec les flèches ou la barre espace
+                if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
+                    e.preventDefault();
+                }
+
+                if (key === 'r' && !e.ctrlKey && !e.metaKey) {
+                    resetCameraView();
+                    return;
+                }
+
+                state.keysPressed[code] = true;
+                state.keysPressed[key] = true;
+            });
+
+            window.addEventListener('keyup', (e) => {
+                state.keysPressed[e.code] = false;
+                state.keysPressed[e.key.toLowerCase()] = false;
+            });
+
+            // Réinitialiser les touches maintenues si la fenêtre perd le focus
+            window.addEventListener('blur', () => {
+                state.keysPressed = {};
+            });
+
+            // Afficher / Masquer le panneau de contrôle
+            const controlPanel = document.getElementById('control-panel');
+            const togglePanel = () => {
+                controlPanel.classList.toggle('translate-x-[120%]');
+            };
+            document.getElementById('btn-toggle-panel').addEventListener('click', togglePanel);
+            document.getElementById('btn-close-panel').addEventListener('click', togglePanel);
+
+            // Contrôles d'animation
+            document.getElementById('anim-select').addEventListener('change', (e) => {
+                const idx = parseInt(e.target.value, 10);
+                if (idx >= 0) playAnimationClip(idx);
+            });
+
+            function togglePlayPause() {
+                if (!state.activeAction) return;
+                state.isPlaying = !state.isPlaying;
+                state.activeAction.paused = !state.isPlaying;
+                updatePlayPauseUI();
+            }
+
+            document.getElementById('btn-play-pause').addEventListener('click', togglePlayPause);
+
+            document.getElementById('btn-stop-anim').addEventListener('click', () => {
+                if (!state.activeAction) return;
+                state.activeAction.reset();
+                state.isPlaying = false;
+                state.activeAction.paused = true;
+                updatePlayPauseUI();
+            });
+
+            document.getElementById('slider-anim-speed').addEventListener('input', (e) => {
+                state.animSpeed = parseFloat(e.target.value);
+                document.getElementById('val-anim-speed').textContent = state.animSpeed.toFixed(1) + 'x';
+                if (state.activeAction) {
+                    state.activeAction.setEffectiveTimeScale(state.animSpeed);
+                }
+            });
+
+            // Mode Fil de fer (Wireframe)
+            document.getElementById('toggle-wireframe').addEventListener('change', (e) => {
+                state.wireframe = e.target.checked;
+                if (state.currentModel) {
+                    state.currentModel.traverse((node) => {
+                        if (node.isMesh && node.material) {
+                            const mats = Array.isArray(node.material) ? node.material : [node.material];
+                            mats.forEach(m => m.wireframe = state.wireframe);
+                        }
+                    });
+                }
+            });
+
+            // Rotation automatique
+            document.getElementById('toggle-autorotate').addEventListener('change', (e) => {
+                state.controls.autoRotate = e.target.checked;
+            });
+
+            // Grille au sol
+            document.getElementById('toggle-grid').addEventListener('change', (e) => {
+                state.gridHelper.visible = e.target.checked;
+            });
+
+            // Couleurs de fond (préréglages + sélecteur libre)
+            const bgPresets = document.querySelectorAll('.bg-preset');
+            const bgColorPicker = document.getElementById('bg-color-picker');
+
+            function setBackgroundColor(hex) {
+                state.scene.background = new THREE.Color(hex);
+                bgColorPicker.value = hex;
+                bgPresets.forEach(btn => {
+                    if (btn.dataset.bg.toLowerCase() === hex.toLowerCase()) {
+                        btn.classList.add('border-2', 'border-sky-400');
+                        btn.classList.remove('border-slate-600', 'border-slate-400');
+                    } else {
+                        btn.classList.remove('border-2', 'border-sky-400');
+                        btn.classList.add('border-slate-600');
+                    }
+                });
+            }
+
+            bgPresets.forEach(btn => {
+                btn.addEventListener('click', () => setBackgroundColor(btn.dataset.bg));
+            });
+
+            bgColorPicker.addEventListener('input', (e) => {
+                setBackgroundColor(e.target.value);
+            });
+
+            // Éclairage & Exposition
+            document.getElementById('slider-exposure').addEventListener('input', (e) => {
+                const val = parseFloat(e.target.value);
+                state.renderer.toneMappingExposure = val;
+                document.getElementById('val-exposure').textContent = val.toFixed(2);
+            });
+
+            document.getElementById('slider-light').addEventListener('input', (e) => {
+                const val = parseFloat(e.target.value);
+                state.dirLight.intensity = val;
+                document.getElementById('val-light').textContent = val.toFixed(2);
+            });
+
+            document.getElementById('slider-env').addEventListener('input', (e) => {
+                const val = parseFloat(e.target.value);
+                state.scene.environmentIntensity = val;
+                document.getElementById('val-env').textContent = val.toFixed(2);
+            });
+
+            document.getElementById('slider-move-speed').addEventListener('input', (e) => {
+                state.moveSpeedMultiplier = parseFloat(e.target.value);
+                document.getElementById('val-move-speed').textContent = state.moveSpeedMultiplier.toFixed(1) + 'x';
+            });
+        }
+
+        /**
+         * Mise à jour fluide du déplacement libre de la caméra au clavier
+         */
+        function updateKeyboardNavigation(delta) {
+            const k = state.keysPressed;
+            if (!k || Object.keys(k).length === 0) return;
+
+            const forwardInput = (k['ArrowUp'] || k['KeyW'] || k['z'] || k['w'] ? 1 : 0) -
+                                 (k['ArrowDown'] || k['KeyS'] || k['s'] ? 1 : 0);
+            const rightInput = (k['ArrowRight'] || k['KeyD'] || k['d'] ? 1 : 0) -
+                               (k['ArrowLeft'] || k['KeyA'] || k['q'] || k['a'] ? 1 : 0);
+            const upInput = (k['Space'] || k['KeyE'] || k['e'] ? 1 : 0) -
+                            (k['KeyC'] || k['c'] || k['ControlLeft'] || k['ControlRight'] ? 1 : 0);
+
+            if (forwardInput === 0 && rightInput === 0 && upInput === 0) return;
+
+            // Vitesse proportionnelle à la taille du modèle + multiplicateur utilisateur + sprint (Maj)
+            const isSprinting = k['ShiftLeft'] || k['ShiftRight'];
+            const sprintFactor = isSprinting ? 2.5 : 1.0;
+            const baseSpeed = Math.max(0.2, state.modelRadius * 1.4);
+            const velocity = baseSpeed * state.moveSpeedMultiplier * sprintFactor * delta;
+
+            // Direction avant (projetée sur le plan horizontal pour un déplacement naturel)
+            const forwardDir = new THREE.Vector3();
+            state.camera.getWorldDirection(forwardDir);
+            forwardDir.y = 0;
+            if (forwardDir.lengthSq() > 1e-6) {
+                forwardDir.normalize();
+            } else {
+                forwardDir.set(0, 0, -1);
+            }
+
+            // Direction latérale droite
+            const rightDir = new THREE.Vector3();
+            rightDir.crossVectors(forwardDir, state.camera.up).normalize();
+
+            // Vecteur de déplacement total
+            const moveDelta = new THREE.Vector3();
+            moveDelta.addScaledVector(forwardDir, forwardInput * velocity);
+            moveDelta.addScaledVector(rightDir, rightInput * velocity);
+            moveDelta.y += upInput * velocity;
+
+            // Déplacer simultanément la caméra et la cible d'orbite
+            state.camera.position.add(moveDelta);
+            state.controls.target.add(moveDelta);
+        }
+
+        /**
+         * Redimensionnement adaptatif du viewport
+         */
+        function onWindowResize() {
+            state.camera.aspect = window.innerWidth / window.innerHeight;
+            state.camera.updateProjectionMatrix();
+            state.renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        /**
+         * Boucle de rendu principale
+         */
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const delta = state.clock.getDelta();
+
+            updateKeyboardNavigation(delta);
+
+            if (state.mixer) {
+                state.mixer.update(delta);
+            }
+
+            state.controls.update();
+            state.renderer.render(state.scene, state.camera);
+        }
+
+        // Lancement au chargement de la fenêtre
+        window.addEventListener('load', () => {
+            initScene();
+            bindEvents();
+            loadDefaultDemoModel();
+            animate();
+        });
+    </script>
+</body>
+</html>
